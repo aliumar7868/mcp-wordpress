@@ -530,3 +530,154 @@ add_action(
 	},
 	5
 );
+
+/* ------------------------------------------------------------------------- *
+ * Review copies: edit a draft copy, review it, then publish it onto the live document.
+ * ------------------------------------------------------------------------- */
+
+const HSM_NE_SKIP_META = array( '_edit_lock', '_edit_last', '_elementor_css', '_elementor_conditions', '_elementor_element_cache', '_elementor_page_assets', '_wp_old_slug', '_wp_trash_meta_status', '_wp_trash_meta_time', '_hsm_ne_review_of', '_hsm_ne_review_copy', '_hsm_ne_review_base' );
+
+add_action(
+	'wp_abilities_api_init',
+	static function () {
+		if ( ! function_exists( 'wp_register_ability' ) ) {
+			return;
+		}
+		hsm_ne_register(
+			'native-elementor/review-copy',
+			'Create, publish or discard a review copy',
+			'Lets edits be reviewed before they go live. action "create": makes a draft copy of post_id (same Elementor content, page settings and template, no Theme Builder conditions) or returns the existing one; edit the copy with native-elementor/edit and share its preview_url (needs a WordPress login). action "status": shows the copy for post_id. action "publish": post_id is the ORIGINAL; saves the copy\'s Elementor content and page settings onto the original through Elementor (creates a revision), then trashes the copy. Refuses if the original was changed after the copy was made, unless force is true. action "discard": trashes the copy without touching the original.',
+			array(
+				'post_id' => array( 'type' => 'integer', 'minimum' => 1, 'description' => 'The ORIGINAL (live) post id.' ),
+				'action'  => array( 'type' => 'string', 'enum' => array( 'create', 'status', 'publish', 'discard' ) ),
+				'force'   => array( 'type' => 'boolean', 'default' => false ),
+			),
+			array( 'post_id', 'action' ),
+			'hsm_ne_review_copy',
+			false,
+			static function () {
+				return current_user_can( 'edit_posts' ) && current_user_can( 'unfiltered_html' );
+			}
+		);
+	}
+);
+
+function hsm_ne_review_info( $orig_id, $copy_id ) {
+	$copy = $copy_id ? get_post( $copy_id ) : null;
+	if ( ! $copy || 'trash' === $copy->post_status ) {
+		return array( 'post_id' => $orig_id, 'copy_id' => null );
+	}
+	$preview = get_preview_post_link( $copy );
+	if ( 'elementor_library' === $copy->post_type ) {
+		$preview = add_query_arg( array( 'elementor-preview' => $copy_id ), get_permalink( $copy_id ) );
+	}
+	return array(
+		'post_id'         => $orig_id,
+		'copy_id'         => $copy_id,
+		'copy_title'      => $copy->post_title,
+		'preview_url'     => $preview,
+		'edit_url'        => admin_url( 'post.php?post=' . $copy_id . '&action=elementor' ),
+		'live_url'        => get_permalink( $orig_id ),
+		'original_changed_since_copy' => hash( 'sha256', (string) get_post_meta( $orig_id, '_elementor_data', true ) ) !== get_post_meta( $copy_id, '_hsm_ne_review_base', true ),
+	);
+}
+
+function hsm_ne_review_copy( $input ) {
+	$orig_id = (int) $input['post_id'];
+	$orig    = hsm_ne_check_post( $orig_id );
+	if ( is_wp_error( $orig ) ) {
+		return $orig;
+	}
+	if ( get_post_meta( $orig_id, '_hsm_ne_review_of', true ) ) {
+		return new WP_Error( 'ne_is_copy', 'That post is itself a review copy. Pass the original post id.' );
+	}
+	$copy_id = (int) get_post_meta( $orig_id, '_hsm_ne_review_copy', true );
+	$live    = $copy_id && get_post( $copy_id ) && 'trash' !== get_post_status( $copy_id );
+
+	switch ( $input['action'] ) {
+		case 'status':
+			return hsm_ne_review_info( $orig_id, $live ? $copy_id : 0 );
+
+		case 'create':
+			if ( $live ) {
+				return hsm_ne_review_info( $orig_id, $copy_id );
+			}
+			$new_id = wp_insert_post(
+				wp_slash(
+					array(
+						'post_type'    => $orig->post_type,
+						'post_status'  => 'draft',
+						'post_title'   => '[Review] ' . $orig->post_title,
+						'post_content' => $orig->post_content,
+						'post_excerpt' => $orig->post_excerpt,
+						'post_parent'  => $orig->post_parent,
+						'menu_order'   => $orig->menu_order,
+						'post_author'  => get_current_user_id(),
+					)
+				),
+				true
+			);
+			if ( is_wp_error( $new_id ) ) {
+				return $new_id;
+			}
+			foreach ( get_post_meta( $orig_id ) as $key => $values ) {
+				if ( in_array( $key, HSM_NE_SKIP_META, true ) ) {
+					continue;
+				}
+				foreach ( $values as $value ) {
+					add_post_meta( $new_id, $key, wp_slash( maybe_unserialize( $value ) ) );
+				}
+			}
+			foreach ( get_object_taxonomies( $orig->post_type ) as $tax ) {
+				$terms = wp_get_object_terms( $orig_id, $tax, array( 'fields' => 'ids' ) );
+				if ( ! is_wp_error( $terms ) && $terms ) {
+					wp_set_object_terms( $new_id, $terms, $tax );
+				}
+			}
+			update_post_meta( $new_id, '_hsm_ne_review_of', $orig_id );
+			update_post_meta( $new_id, '_hsm_ne_review_base', hash( 'sha256', (string) get_post_meta( $orig_id, '_elementor_data', true ) ) );
+			update_post_meta( $orig_id, '_hsm_ne_review_copy', $new_id );
+			return hsm_ne_review_info( $orig_id, $new_id );
+
+		case 'discard':
+			if ( $live ) {
+				wp_trash_post( $copy_id );
+			}
+			delete_post_meta( $orig_id, '_hsm_ne_review_copy' );
+			return array( 'post_id' => $orig_id, 'discarded' => (bool) $live );
+
+		case 'publish':
+			if ( ! $live ) {
+				return new WP_Error( 'ne_no_copy', 'There is no review copy for this post.' );
+			}
+			$info = hsm_ne_review_info( $orig_id, $copy_id );
+			if ( $info['original_changed_since_copy'] && empty( $input['force'] ) ) {
+				return new WP_Error( 'ne_original_changed', 'The live post was edited after the review copy was made. Publishing would overwrite those edits. Check, then retry with force: true.' );
+			}
+			$document = \Elementor\Plugin::$instance->documents->get( $orig_id, false );
+			if ( ! $document ) {
+				return new WP_Error( 'ne_no_document', 'Could not load the Elementor document.' );
+			}
+			$tree = html_sections_mcp_read_tree( $copy_id );
+			if ( false === $document->save( array( 'elements' => $tree ) ) ) {
+				return new WP_Error( 'ne_save_failed', 'Elementor refused to save the document.' );
+			}
+			$settings = get_post_meta( $copy_id, '_elementor_page_settings', true );
+			if ( is_array( $settings ) ) {
+				update_post_meta( $orig_id, '_elementor_page_settings', wp_slash( $settings ) );
+			}
+			$same = hash( 'sha256', wp_json_encode( html_sections_mcp_read_tree( $orig_id ) ) ) === hash( 'sha256', wp_json_encode( $tree ) );
+			wp_trash_post( $copy_id );
+			delete_post_meta( $orig_id, '_hsm_ne_review_copy' );
+			if ( function_exists( 'clean_post_cache' ) ) {
+				clean_post_cache( $orig_id );
+			}
+			return array(
+				'post_id'   => $orig_id,
+				'published' => true,
+				'verified'  => $same,
+				'live_url'  => get_permalink( $orig_id ),
+			);
+	}
+	return new WP_Error( 'ne_bad_action', 'Unknown action.' );
+}
