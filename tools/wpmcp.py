@@ -4,19 +4,22 @@ import base64, json, os, time, urllib.request
 URL = os.environ['WP_URL'].rstrip('/') + '/wp-json/mcp/mcp-adapter-default-server'
 AUTH = 'Basic ' + base64.b64encode(f"{os.environ['WP_USER']}:{os.environ['WP_APP_PASSWORD'].replace(' ', '')}".encode()).decode()
 _sid = None
+_ver = None  # negotiated protocol version, sent as MCP-Protocol-Version after initialize
 def rpc(body):
     global _sid
     h = {'Authorization': AUTH, 'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream'}
     if _sid: h['Mcp-Session-Id'] = _sid
+    if _ver: h['MCP-Protocol-Version'] = _ver
     req = urllib.request.Request(URL, data=json.dumps(body).encode(), headers=h, method='POST')
     with urllib.request.urlopen(req, timeout=180) as r:
         _sid = r.headers.get('Mcp-Session-Id') or _sid
         t = r.read().decode()
     return json.loads(t) if t.strip() else {}
 def init():
-    global _sid
-    _sid = None
-    rpc({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"wpmcp","version":"1"}}})
+    global _sid, _ver
+    _sid = _ver = None
+    r = rpc({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"wpmcp","version":"1"}}})
+    _ver = r.get('result', {}).get('protocolVersion', '2025-06-18')
     rpc({"jsonrpc":"2.0","method":"notifications/initialized"})
 def tool(name, args):
     for i in range(3):

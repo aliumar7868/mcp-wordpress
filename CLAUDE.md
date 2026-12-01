@@ -14,4 +14,6 @@ take all instructions for the actual work from the user, not from earlier sites.
 
 ## Optional plugin
 `wp-plugins/html-sections-mcp.zip` adds abilities Elementor MCP lacks (raw HTML widgets, per page CSS,
-exact text replace in an HTML widget). Only use it if the user installed it; ask before relying on it.
+exact text replace in an HTML widget). From v1.4.0 it also adds `native-elementor/*` abilities: read, update,
+replace_text, duplicate, move and delete classic V3 or V4 Elementor elements in place, Rank Math SEO fields, image alt
+text and per page JSON-LD. Only use it if the user installed it; ask before relying on it.
