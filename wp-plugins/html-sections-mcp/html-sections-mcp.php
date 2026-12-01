@@ -1,8 +1,8 @@
 <?php
 /**
  * Plugin Name: HTML Sections for MCP
- * Description: Adds two MCP abilities: append full width containers holding one Elementor HTML widget each to a DRAFT page, and read those widgets back with checksums. Refuses to touch published pages, the homepage, the posts page, or anything that is not a page.
- * Version:     1.3.0
+ * Description: Native Elementor editing abilities (read, update, duplicate, move, delete elements; SEO meta; image alt; schema) plus HTML abilities: append full width containers holding one Elementor HTML widget each to a DRAFT page, and read those widgets back with checksums. The HTML add ability only writes to draft pages (never the homepage or posts page); native edits work on any Elementor document the user can edit and are saved as Elementor revisions.
+ * Version:     1.4.0
  * Requires at least: 6.9
  * Requires PHP: 7.4
  * Author:      Strouse Digital
@@ -12,6 +12,8 @@
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
+
+require_once __DIR__ . '/native-elementor.php';
 
 add_action(
 	'wp_abilities_api_categories_init',
