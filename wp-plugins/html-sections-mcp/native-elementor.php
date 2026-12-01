@@ -578,7 +578,7 @@ function hsm_ne_review_info( $orig_id, $copy_id ) {
 		'preview_url'     => $preview,
 		'edit_url'        => admin_url( 'post.php?post=' . $copy_id . '&action=elementor' ),
 		'live_url'        => get_permalink( $orig_id ),
-		'original_changed_since_copy' => hash( 'sha256', (string) get_post_meta( $orig_id, '_elementor_data', true ) ) !== get_post_meta( $copy_id, '_hsm_ne_review_base', true ),
+		'original_changed_since_copy' => hsm_ne_base_hash( $orig_id ) !== get_post_meta( $copy_id, '_hsm_ne_review_base', true ),
 	);
 }
 
@@ -635,7 +635,7 @@ function hsm_ne_review_copy( $input ) {
 				}
 			}
 			update_post_meta( $new_id, '_hsm_ne_review_of', $orig_id );
-			update_post_meta( $new_id, '_hsm_ne_review_base', hash( 'sha256', (string) get_post_meta( $orig_id, '_elementor_data', true ) ) );
+			update_post_meta( $new_id, '_hsm_ne_review_base', hsm_ne_base_hash( $orig_id ) );
 			update_post_meta( $orig_id, '_hsm_ne_review_copy', $new_id );
 			return hsm_ne_review_info( $orig_id, $new_id );
 
@@ -654,13 +654,20 @@ function hsm_ne_review_copy( $input ) {
 			if ( $info['original_changed_since_copy'] && empty( $input['force'] ) ) {
 				return new WP_Error( 'ne_original_changed', 'The live post was edited after the review copy was made. Publishing would overwrite those edits. Check, then retry with force: true.' );
 			}
-			$document = \Elementor\Plugin::$instance->documents->get( $orig_id, false );
-			if ( ! $document ) {
-				return new WP_Error( 'ne_no_document', 'Could not load the Elementor document.' );
+			$copy  = get_post( $copy_id );
+			$title = preg_replace( '/^\[Review\] /', '', $copy->post_title );
+			$tree  = html_sections_mcp_read_tree( $copy_id );
+			if ( $copy->post_content !== $orig->post_content || $title !== $orig->post_title ) {
+				$upd = wp_update_post( wp_slash( array( 'ID' => $orig_id, 'post_title' => $title, 'post_content' => $copy->post_content ) ), true );
+				if ( is_wp_error( $upd ) ) {
+					return $upd;
+				}
 			}
-			$tree = html_sections_mcp_read_tree( $copy_id );
-			if ( false === $document->save( array( 'elements' => $tree ) ) ) {
-				return new WP_Error( 'ne_save_failed', 'Elementor refused to save the document.' );
+			if ( $tree || '' !== (string) get_post_meta( $orig_id, '_elementor_data', true ) ) {
+				$document = \Elementor\Plugin::$instance->documents->get( $orig_id, false );
+				if ( ! $document || false === $document->save( array( 'elements' => $tree ) ) ) {
+					return new WP_Error( 'ne_save_failed', 'Elementor refused to save the document.' );
+				}
 			}
 			$settings = get_post_meta( $copy_id, '_elementor_page_settings', true );
 			if ( is_array( $settings ) ) {
@@ -680,4 +687,94 @@ function hsm_ne_review_copy( $input ) {
 			);
 	}
 	return new WP_Error( 'ne_bad_action', 'Unknown action.' );
+}
+
+function hsm_ne_base_hash( $post_id ) {
+	$p = get_post( $post_id );
+	return hash( 'sha256', (string) get_post_meta( $post_id, '_elementor_data', true ) . "\0" . $p->post_title . "\0" . $p->post_content );
+}
+
+/* Edit the WordPress title and body (block editor content) of a post, page or review copy. */
+add_action(
+	'wp_abilities_api_init',
+	static function () {
+		if ( ! function_exists( 'wp_register_ability' ) ) {
+			return;
+		}
+		hsm_ne_register(
+			'native-elementor/post-content',
+			'Read or edit post title and body content',
+			'For posts and pages whose body is normal WordPress (block editor) content rather than Elementor elements. Without operations: returns title and raw content. Operations, applied in order and saved once with wp_update_post (creates a revision): "set_title" (value); "replace_text" (field "content" or "title", old, new; old must occur exactly once). If any operation fails nothing is saved. Use on a review copy, not on live posts, unless told otherwise.',
+			array(
+				'post_id'    => array( 'type' => 'integer', 'minimum' => 1 ),
+				'operations' => array(
+					'type'     => 'array',
+					'maxItems' => 50,
+					'items'    => array(
+						'type'                 => 'object',
+						'properties'           => array(
+							'action' => array( 'type' => 'string', 'enum' => array( 'set_title', 'replace_text' ) ),
+							'field'  => array( 'type' => 'string', 'enum' => array( 'content', 'title' ) ),
+							'old'    => array( 'type' => 'string' ),
+							'new'    => array( 'type' => 'string' ),
+							'value'  => array( 'type' => 'string' ),
+						),
+						'required'             => array( 'action' ),
+						'additionalProperties' => false,
+					),
+				),
+			),
+			array( 'post_id' ),
+			'hsm_ne_post_content',
+			false,
+			static function () {
+				return current_user_can( 'edit_posts' ) && current_user_can( 'unfiltered_html' );
+			}
+		);
+	}
+);
+
+function hsm_ne_post_content( $input ) {
+	$post_id = (int) $input['post_id'];
+	$post    = get_post( $post_id );
+	if ( ! $post ) {
+		return new WP_Error( 'ne_not_found', 'Post not found.' );
+	}
+	if ( ! current_user_can( 'edit_post', $post_id ) ) {
+		return new WP_Error( 'ne_forbidden', 'You cannot edit this post.' );
+	}
+	$f = array( 'title' => $post->post_title, 'content' => $post->post_content );
+	if ( ! empty( $input['operations'] ) ) {
+		foreach ( $input['operations'] as $n => $op ) {
+			if ( 'set_title' === $op['action'] ) {
+				if ( ! isset( $op['value'] ) || '' === trim( $op['value'] ) ) {
+					return new WP_Error( 'ne_bad_op', "Operation $n: set_title needs value. Nothing was saved." );
+				}
+				$f['title'] = $op['value'];
+				continue;
+			}
+			$field = isset( $op['field'] ) ? $op['field'] : 'content';
+			if ( ! isset( $op['old'], $op['new'] ) || '' === $op['old'] ) {
+				return new WP_Error( 'ne_bad_op', "Operation $n: replace_text needs old and new. Nothing was saved." );
+			}
+			$count = substr_count( $f[ $field ], $op['old'] );
+			if ( 1 !== $count ) {
+				return new WP_Error( 'ne_ambiguous', "Operation $n: old text occurs $count times in $field; it must occur exactly once. Nothing was saved." );
+			}
+			$f[ $field ] = str_replace( $op['old'], $op['new'], $f[ $field ] );
+		}
+		$r = wp_update_post( wp_slash( array( 'ID' => $post_id, 'post_title' => $f['title'], 'post_content' => $f['content'] ) ), true );
+		if ( is_wp_error( $r ) ) {
+			return $r;
+		}
+		clean_post_cache( $post_id );
+		$post = get_post( $post_id );
+	}
+	return array(
+		'post_id' => $post_id,
+		'status'  => $post->post_status,
+		'title'   => $post->post_title,
+		'content' => $post->post_content,
+		'saved_exact' => empty( $input['operations'] ) ? null : ( $post->post_content === $f['content'] && $post->post_title === $f['title'] ),
+	);
 }
