@@ -1,17 +1,28 @@
 """Tiny client for a WordPress site's Elementor MCP endpoint.
 Reads WP_URL, WP_USER, WP_APP_PASSWORD from the environment. Never hardcode credentials."""
-import base64, json, os, time, urllib.request
+import base64, json, os, time, urllib.error, urllib.request
 URL = os.environ['WP_URL'].rstrip('/') + '/wp-json/mcp/mcp-adapter-default-server'
 AUTH = 'Basic ' + base64.b64encode(f"{os.environ['WP_USER']}:{os.environ['WP_APP_PASSWORD'].replace(' ', '')}".encode()).decode()
 _sid = None
+_ua = None   # set only if the site blocks the default user agent
+BROWSER_UA = 'Mozilla/5.0 (compatible; wpmcp/1.0)'
 _ver = None  # negotiated protocol version, sent as MCP-Protocol-Version after initialize
 def rpc(body):
-    global _sid
+    global _sid, _ua
     h = {'Authorization': AUTH, 'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream'}
+    if _ua: h['User-Agent'] = _ua
     if _sid: h['Mcp-Session-Id'] = _sid
     if _ver: h['MCP-Protocol-Version'] = _ver
     req = urllib.request.Request(URL, data=json.dumps(body).encode(), headers=h, method='POST')
-    with urllib.request.urlopen(req, timeout=180) as r:
+    try:
+        r = urllib.request.urlopen(req, timeout=180)
+    except urllib.error.HTTPError as e:
+        # Some hosts (e.g. Hostinger) block the default Python user agent with a 403.
+        # Only then retry once with a browser style one, and keep using it.
+        if e.code != 403 or _ua: raise
+        _ua = BROWSER_UA
+        return rpc(body)
+    with r:
         _sid = r.headers.get('Mcp-Session-Id') or _sid
         t = r.read().decode()
     return json.loads(t) if t.strip() else {}
