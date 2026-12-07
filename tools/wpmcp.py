@@ -7,7 +7,8 @@ _sid = None
 _ver = None  # negotiated protocol version, sent as MCP-Protocol-Version after initialize
 def rpc(body):
     global _sid
-    h = {'Authorization': AUTH, 'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream'}
+    h = {'Authorization': AUTH, 'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream',
+         'User-Agent': 'Mozilla/5.0 (compatible; wpmcp/1.0)'}
     if _sid: h['Mcp-Session-Id'] = _sid
     if _ver: h['MCP-Protocol-Version'] = _ver
     req = urllib.request.Request(URL, data=json.dumps(body).encode(), headers=h, method='POST')
