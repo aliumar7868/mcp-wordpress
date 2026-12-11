@@ -1,19 +1,31 @@
 """Tiny client for a WordPress site's Elementor MCP endpoint.
 Reads WP_URL, WP_USER, WP_APP_PASSWORD from the environment. Never hardcode credentials."""
-import base64, json, os, time, urllib.request
+import base64, json, os, time, urllib.error, urllib.request
 URL = os.environ['WP_URL'].rstrip('/') + '/wp-json/mcp/mcp-adapter-default-server'
 AUTH = 'Basic ' + base64.b64encode(f"{os.environ['WP_USER']}:{os.environ['WP_APP_PASSWORD'].replace(' ', '')}".encode()).decode()
 _sid = None
 _ver = None  # negotiated protocol version, sent as MCP-Protocol-Version after initialize
+_ua = None  # None = normal mode (Python's default User-Agent); set after a CDN block
+BROWSER_UA = 'Mozilla/5.0 (compatible; wpmcp/1.0)'
 def rpc(body):
-    global _sid
-    h = {'Authorization': AUTH, 'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream', 'User-Agent': 'Mozilla/5.0 (compatible; wpmcp/1.0)'}
+    """Normal mode first. If the host answers 403 with no body from its CDN edge (e.g. Hostinger 'hcdn'),
+    retry once with a browser style User-Agent and keep using it for the rest of the session."""
+    global _sid, _ua
+    h = {'Authorization': AUTH, 'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream'}
+    if _ua: h['User-Agent'] = _ua
     if _sid: h['Mcp-Session-Id'] = _sid
     if _ver: h['MCP-Protocol-Version'] = _ver
     req = urllib.request.Request(URL, data=json.dumps(body).encode(), headers=h, method='POST')
-    with urllib.request.urlopen(req, timeout=180) as r:
-        _sid = r.headers.get('Mcp-Session-Id') or _sid
-        t = r.read().decode()
+    try:
+        with urllib.request.urlopen(req, timeout=180) as r:
+            _sid = r.headers.get('Mcp-Session-Id') or _sid
+            t = r.read().decode()
+    except urllib.error.HTTPError as e:
+        cdn_block = e.code == 403 and not e.read().strip() and 'cdn' in (e.headers.get('Server') or '').lower()
+        if _ua or not cdn_block: raise
+        print('wpmcp: CDN blocked normal mode (403), retrying with a browser User-Agent')
+        _ua = BROWSER_UA
+        return rpc(body)
     return json.loads(t) if t.strip() else {}
 def init():
     global _sid, _ver
